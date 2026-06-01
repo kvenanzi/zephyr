@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Zephyr — wind made visible</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #06060c;
+    cursor: crosshair;
+  }
+  canvas {
+    display: block;
+    position: fixed;
+    inset: 0;
+  }
+
+  /* a soft vignette to draw the eye inward */
+  .vignette {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(ellipse at center,
+                  rgba(0,0,0,0) 42%,
+                  rgba(0,0,0,0.30) 78%,
+                  rgba(0,0,0,0.62) 100%);
+    mix-blend-mode: multiply;
+  }
+
+  .title {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    text-align: center;
+    opacity: 0;
+    transition: opacity 2.4s ease;
+    color: rgba(244, 240, 255, 0.92);
+    text-shadow: 0 0 28px rgba(120, 90, 200, 0.55);
+    font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
+  }
+  .title h1 {
+    margin: 0;
+    font-weight: 300;
+    font-size: clamp(2.4rem, 8vw, 6rem);
+    letter-spacing: 0.22em;
+    padding-left: 0.22em; /* balance the trailing letter-spacing */
+  }
+  .title p {
+    margin: 1.4rem 0 0;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-weight: 300;
+    font-size: clamp(0.72rem, 1.6vw, 0.95rem);
+    letter-spacing: 0.42em;
+    padding-left: 0.42em;
+    text-transform: uppercase;
+    color: rgba(210, 200, 240, 0.72);
+    text-shadow: none;
+  }
+</style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div class="vignette"></div>
+  <div class="title" id="title">
+    <h1>ZEPHYR</h1>
+    <p>wind made visible &nbsp;·&nbsp; move to stir the air</p>
+  </div>
+
+<script>
+"use strict";
+
+/* ──────────────────────────────────────────────────────────────────────────
+   Zephyr
+   A field of light drifting through an invisible wind.
+
+   The wind is a curl-noise field: we treat 3D simplex noise as a scalar
+   "stream function" and take its 2D curl, which yields a smooth,
+   divergence-free flow — air never piles up, it only swirls. Particles ride
+   that flow and paint luminous, fading trails. The palette breathes slowly
+   between moods. Your cursor adds a gentle vortex; a click sends a gust.
+   ────────────────────────────────────────────────────────────────────────── */
+
+
+/* ── 3D Simplex noise (Stefan Gustavson, public domain port) ────────────── */
+class SimplexNoise {
+  constructor(random = Math.random) {
+    this.perm = new Uint8Array(512);
+    this.permMod12 = new Uint8Array(512);
+    const p = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) p[i] = i;
+    for (let i = 255; i > 0; i--) {
+      const n = Math.floor(random() * (i + 1));
+      const t = p[i]; p[i] = p[n]; p[n] = t;
+    }
+    for (let i = 0; i < 512; i++) {
+      this.perm[i] = p[i & 255];
+      this.permMod12[i] = this.perm[i] % 12;
+    }
+  }
+  noise3D(xin, yin, zin) {
+    const g = SimplexNoise.grad3, perm = this.perm, permMod12 = this.permMod12;
+    const F3 = 1 / 3, G3 = 1 / 6;
+    let n0, n1, n2, n3;
+    const s = (xin + yin + zin) * F3;
+    const i = Math.floor(xin + s), j = Math.floor(yin + s), k = Math.floor(zin + s);
+    const t = (i + j + k) * G3;
+    const x0 = xin - (i - t), y0 = yin - (j - t), z0 = zin - (k - t);
+    let i1, j1, k1, i2, j2, k2;
+    if (x0 >= y0) {
+      if (y0 >= z0)      { i1=1;j1=0;k1=0; i2=1;j2=1;k2=0; }
+      else if (x0 >= z0) { i1=1;j1=0;k1=0; i2=1;j2=0;k2=1; }
+      else               { i1=0;j1=0;k1=1; i2=1;j2=0;k2=1; }
+    } else {
+      if (y0 < z0)       { i1=0;j1=0;k1=1; i2=0;j2=1;k2=1; }
+      else if (x0 < z0)  { i1=0;j1=1;k1=0; i2=0;j2=1;k2=1; }
+      else               { i1=0;j1=1;k1=0; i2=1;j2=1;k2=0; }
+    }
+    const x1 = x0 - i1 + G3,     y1 = y0 - j1 + G3,     z1 = z0 - k1 + G3;
+    const x2 = x0 - i2 + 2*G3,   y2 = y0 - j2 + 2*G3,   z2 = z0 - k2 + 2*G3;
+    const x3 = x0 - 1 + 3*G3,    y3 = y0 - 1 + 3*G3,    z3 = z0 - 1 + 3*G3;
+    const ii = i & 255, jj = j & 255, kk = k & 255;
+    let t0 = 0.6 - x0*x0 - y0*y0 - z0*z0;
+    if (t0 < 0) n0 = 0; else { const gi = permMod12[ii+perm[jj+perm[kk]]]*3; t0*=t0; n0 = t0*t0*(g[gi]*x0+g[gi+1]*y0+g[gi+2]*z0); }
+    let t1 = 0.6 - x1*x1 - y1*y1 - z1*z1;
+    if (t1 < 0) n1 = 0; else { const gi = permMod12[ii+i1+perm[jj+j1+perm[kk+k1]]]*3; t1*=t1; n1 = t1*t1*(g[gi]*x1+g[gi+1]*y1+g[gi+2]*z1); }
+    let t2 = 0.6 - x2*x2 - y2*y2 - z2*z2;
+    if (t2 < 0) n2 = 0; else { const gi = permMod12[ii+i2+perm[jj+j2+perm[kk+k2]]]*3; t2*=t2; n2 = t2*t2*(g[gi]*x2+g[gi+1]*y2+g[gi+2]*z2); }
+    let t3 = 0.6 - x3*x3 - y3*y3 - z3*z3;
+    if (t3 < 0) n3 = 0; else { const gi = permMod12[ii+1+perm[jj+1+perm[kk+1]]]*3; t3*=t3; n3 = t3*t3*(g[gi]*x3+g[gi+1]*y3+g[gi+2]*z3); }
+    return 32.0 * (n0 + n1 + n2 + n3);
+  }
+}
+SimplexNoise.grad3 = new Float32Array([
+  1,1,0, -1,1,0, 1,-1,0, -1,-1,0,
+  1,0,1, -1,0,1, 1,0,-1, -1,0,-1,
+  0,1,1,  0,-1,1, 0,1,-1, 0,-1,-1
+]);
+
+
+/* ── Palettes: each a list of colour stops; we breathe between them ─────── */
+const PALETTES = [
+  // Nebula — violet, magenta, coral, gold
+  [[ 38, 18, 78],[120, 36,160],[214, 70,150],[255,150,110],[255,224,170]],
+  // Aurora — abyssal teal to mint to pale sky
+  [[ 12, 40, 64],[ 20,120,140],[ 60,200,170],[150,240,200],[222,255,236]],
+  // Ember — deep wine to amber to cream
+  [[ 50, 12, 30],[150, 34, 50],[230,110, 50],[255,180, 80],[255,232,190]],
+  // Tide — indigo, cobalt, cyan, foam
+  [[ 18, 20, 70],[ 36, 70,180],[ 60,150,230],[120,215,240],[230,248,255]],
+  // Bloom — plum, rose, peach, blush-white
+  [[ 44, 16, 60],[140, 40,120],[222, 90,140],[255,170,160],[255,226,224]],
+];
+
+function sampleGradient(pal, t) {
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const seg = pal.length - 1;
+  const f = t * seg;
+  const i = Math.min(Math.floor(f), seg - 1);
+  const u = f - i;
+  const a = pal[i], b = pal[i + 1];
+  return [
+    a[0] + (b[0] - a[0]) * u,
+    a[1] + (b[1] - a[1]) * u,
+    a[2] + (b[2] - a[2]) * u,
+  ];
+}
+
+
+/* ── Canvas setup ───────────────────────────────────────────────────────── */
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d", { alpha: false });
+const noise = new SimplexNoise();
+
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = Math.floor(W * DPR);
+  canvas.height = Math.floor(H * DPR);
+  canvas.style.width = W + "px";
+  canvas.style.height = H + "px";
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  // lay down the base tone so the first frames aren't a black flash
+  ctx.fillStyle = "rgb(6,6,12)";
+  ctx.fillRect(0, 0, W, H);
+}
+resize();
+window.addEventListener("resize", resize);
+
+
+/* ── Particles ──────────────────────────────────────────────────────────── */
+const SPATIAL = 0.0016;   // how tight the swirls are
+const TIME    = 0.00010;  // how fast the wind itself shifts
+const EPS     = 1.2;      // finite-difference step for the curl
+const SPEED   = 1.5;      // base drift speed (px / frame)
+
+function particleCount() {
+  return Math.round(Math.min(4200, (W * H) / 280));
+}
+
+let particles = [];
+function makeParticle(seed) {
+  const bright = Math.random() < 0.05;
+  return {
+    x: Math.random() * W,
+    y: Math.random() * H,
+    px: 0, py: 0,
+    life: 0,
+    span: 120 + Math.random() * 360,
+    hueShift: Math.random() * 0.18 - 0.09, // small per-particle colour drift
+    bright,
+    width: bright ? 1.1 + Math.random() * 0.9 : 0.5 + Math.random() * 0.7,
+  };
+}
+function seedParticles() {
+  particles = [];
+  const n = particleCount();
+  for (let i = 0; i < n; i++) particles.push(makeParticle(i));
+}
+seedParticles();
+
+
+/* ── The wind: 2D curl of a 3D-noise stream function ────────────────────── */
+let tz = 0; // time axis through the noise volume
+function curl(x, y, out) {
+  const sx = x * SPATIAL, sy = y * SPATIAL, se = EPS * SPATIAL;
+  // potential field sampled around the point
+  const n1 = noise.noise3D(sx, sy + se, tz);
+  const n2 = noise.noise3D(sx, sy - se, tz);
+  const n3 = noise.noise3D(sx + se, sy, tz);
+  const n4 = noise.noise3D(sx - se, sy, tz);
+  // curl of a scalar field: (dΨ/dy, -dΨ/dx)  → divergence-free flow
+  out.x = (n1 - n2) / (2 * se);
+  out.y = -(n3 - n4) / (2 * se);
+}
+
+
+/* ── Interaction ────────────────────────────────────────────────────────── */
+const mouse = { x: W / 2, y: H / 2, active: false };
+const gusts = []; // expanding shock rings from clicks
+
+function setMouse(x, y) { mouse.x = x; mouse.y = y; mouse.active = true; }
+window.addEventListener("pointermove", e => setMouse(e.clientX, e.clientY));
+window.addEventListener("pointerleave", () => { mouse.active = false; });
+window.addEventListener("pointerdown", e => {
+  setMouse(e.clientX, e.clientY);
+  gusts.push({ x: e.clientX, y: e.clientY, r: 0, life: 1 });
+  if (gusts.length > 6) gusts.shift();
+});
+
+
+/* ── Colour mood: slowly cross-fade between palettes ────────────────────── */
+function moodColor(t01, energy01, hueShift) {
+  const moodT = tz * 9.0; // shares the wind's clock, but faster
+  const idxF = ((moodT % PALETTES.length) + PALETTES.length) % PALETTES.length;
+  const i0 = Math.floor(idxF);
+  const i1 = (i0 + 1) % PALETTES.length;
+  const blend = idxF - i0;
+
+  let pos = t01 + hueShift;
+  pos = pos < 0 ? 0 : pos > 1 ? 1 : pos;
+
+  const c0 = sampleGradient(PALETTES[i0], pos);
+  const c1 = sampleGradient(PALETTES[i1], pos);
+  // ease the crossfade so palettes linger, then glide
+  const e = blend * blend * (3 - 2 * blend);
+  // energy lifts the colour toward its own brightness
+  const lift = 0.55 + energy01 * 0.75;
+  return [
+    (c0[0] + (c1[0] - c0[0]) * e) * lift,
+    (c0[1] + (c1[1] - c0[1]) * e) * lift,
+    (c0[2] + (c1[2] - c0[2]) * e) * lift,
+  ];
+}
+
+
+/* ── Main loop ──────────────────────────────────────────────────────────── */
+const v = { x: 0, y: 0 };
+
+function frame() {
+  // 1) Fade the previous frame toward the deep base tone — this is what
+  //    turns dots into silky, slowly-vanishing trails.
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = "rgba(6, 6, 12, 0.052)";
+  ctx.fillRect(0, 0, W, H);
+
+  // 2) Draw the light additively so overlapping trails glow.
+  ctx.globalCompositeOperation = "lighter";
+  ctx.lineCap = "round";
+
+  for (let p = 0; p < particles.length; p++) {
+    const part = particles[p];
+    part.px = part.x;
+    part.py = part.y;
+
+    // wind
+    curl(part.x, part.y, v);
+    const mag = Math.hypot(v.x, v.y) || 1e-6;
+    let vx = (v.x / mag) * SPEED;
+    let vy = (v.y / mag) * SPEED;
+
+    // cursor vortex — a gentle swirl that pulls air around the pointer
+    if (mouse.active) {
+      const dx = part.x - mouse.x;
+      const dy = part.y - mouse.y;
+      const d2 = dx * dx + dy * dy;
+      const R = 190;
+      if (d2 < R * R) {
+        const d = Math.sqrt(d2) || 1e-6;
+        const fall = 1 - d / R;          // 1 at centre → 0 at edge
+        const swirl = fall * fall * 3.2; // tangential push
+        // perpendicular (rotate the radial vector 90°)
+        vx += (-dy / d) * swirl;
+        vy += ( dx / d) * swirl;
+        // a whisper of inward pull keeps the eddy coherent
+        vx += (-dx / d) * fall * 0.6;
+        vy += (-dy / d) * fall * 0.6;
+      }
+    }
+
+    // gusts — expanding rings from clicks shove particles outward
+    for (let gI = 0; gI < gusts.length; gI++) {
+      const g = gusts[gI];
+      const dx = part.x - g.x, dy = part.y - g.y;
+      const d = Math.hypot(dx, dy) || 1e-6;
+      const band = Math.abs(d - g.r);
+      if (band < 64) {
+        const push = (1 - band / 64) * g.life * 5.5;
+        vx += (dx / d) * push;
+        vy += (dy / d) * push;
+      }
+    }
+
+    part.x += vx;
+    part.y += vy;
+    part.life++;
+
+    // colour from the local wind direction + strength
+    const ang = (Math.atan2(v.y, v.x) + Math.PI) / (Math.PI * 2); // 0..1
+    const energy = Math.min(mag * 1.6, 1);
+    const [r, g, b] = moodColor(ang, energy, part.hueShift);
+
+    const fade = 1 - part.life / part.span;          // gentle birth/death
+    const alpha = (part.bright ? 0.42 : 0.16) * fade;
+
+    // skip the segment if the particle just wrapped (avoids stray streaks)
+    const dxw = part.x - part.px, dyw = part.y - part.py;
+    if (dxw * dxw + dyw * dyw < 2500) {
+      ctx.strokeStyle = `rgba(${r|0},${g|0},${b|0},${alpha})`;
+      ctx.lineWidth = part.width;
+      ctx.beginPath();
+      ctx.moveTo(part.px, part.py);
+      ctx.lineTo(part.x, part.y);
+      ctx.stroke();
+
+      if (part.bright) {
+        // a tiny luminous core, like a firefly carried on the breeze
+        ctx.fillStyle = `rgba(${Math.min(r+40,255)|0},${Math.min(g+40,255)|0},${Math.min(b+40,255)|0},${0.5*fade})`;
+        ctx.beginPath();
+        ctx.arc(part.x, part.y, part.width * 0.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // respawn when spent or wandered offscreen
+    if (part.life > part.span ||
+        part.x < -40 || part.x > W + 40 ||
+        part.y < -40 || part.y > H + 40) {
+      Object.assign(part, makeParticle());
+    }
+  }
+
+  // advance the gust rings
+  for (let i = gusts.length - 1; i >= 0; i--) {
+    const g = gusts[i];
+    g.r += 9;
+    g.life *= 0.965;
+    if (g.life < 0.03 || g.r > Math.hypot(W, H)) gusts.splice(i, 1);
+  }
+
+  // keep the particle population matched to the window size
+  const target = particleCount();
+  if (particles.length < target - 50) {
+    for (let i = 0; i < 50 && particles.length < target; i++) particles.push(makeParticle());
+  } else if (particles.length > target + 50) {
+    particles.length = target;
+  }
+
+  tz += TIME;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+
+/* ── Title: drift in, then dissolve into the wind ───────────────────────── */
+const titleEl = document.getElementById("title");
+requestAnimationFrame(() => { titleEl.style.opacity = "1"; });
+setTimeout(() => { titleEl.style.opacity = "0"; }, 6200);
+</script>
+</body>
+</html>
